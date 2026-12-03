@@ -1,0 +1,22 @@
+{
+  "name": "campus-canteen-microservices",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "gateway",
+    "services/auth",
+    "services/menu",
+    "services/inventory",
+    "services/order",
+    "services/notification"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:integration": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "amqplib": "^0.10.5",
+    "dotenv": "^16.4.7"
+  }
+}

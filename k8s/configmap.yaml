@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: campus-config
+data:
+  AUTH_SERVICE_URL: "http://auth:3001"
+  MENU_SERVICE_URL: "http://menu:3002"
+  INVENTORY_SERVICE_URL: "http://inventory:3003"
+  ORDER_SERVICE_URL: "http://order:3004"
+  NOTIFICATION_SERVICE_URL: "http://notification:3005"
+  AUTH_MONGO_URL: "mongodb://mongodb:27017/auth_db"
+  MENU_MONGO_URL: "mongodb://mongodb:27017/menu_db"
+  INVENTORY_MONGO_URL: "mongodb://mongodb:27017/inventory_db"
+  ORDER_MONGO_URL: "mongodb://mongodb:27017/order_db"
+  NOTIFICATION_MONGO_URL: "mongodb://mongodb:27017/notification_db"
+  SERVICE_TIMEOUT_MS: "5000"
+  OUTBOX_INTERVAL_MS: "3000"
+  RABBITMQ_QUEUE: "order.events"
+  RABBITMQ_RECONNECT_INTERVAL_MS: "3000"
+  RABBITMQ_RETRY_DELAY_MS: "5000"
+  RABBITMQ_CONFIRM_TIMEOUT_MS: "10000"
+  RABBITMQ_MAX_RETRIES: "3"
+  ADMIN_NAME: "Canteen Administrator"

@@ -1,0 +1,390 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mongodb
+spec:
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels: { app: mongodb }
+  template:
+    metadata:
+      labels: { app: mongodb }
+    spec:
+      containers:
+        - name: mongodb
+          image: mongo:7
+          ports: [{ containerPort: 27017 }]
+          volumeMounts: [{ name: data, mountPath: /data/db }]
+          startupProbe:
+            tcpSocket: { port: 27017 }
+            failureThreshold: 60
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            tcpSocket: { port: 27017 }
+            initialDelaySeconds: 8
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: { port: 27017 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: mongodb-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+spec:
+  selector: { app: mongodb }
+  ports: [{ port: 27017, targetPort: 27017 }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rabbitmq-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+spec:
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels: { app: rabbitmq }
+  template:
+    metadata:
+      labels: { app: rabbitmq }
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3.13-management-alpine
+          ports: [{ containerPort: 5672 }, { containerPort: 15672 }]
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_USER } }
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_PASSWORD } }
+          volumeMounts: [{ name: data, mountPath: /var/lib/rabbitmq }]
+          startupProbe:
+            tcpSocket: { port: 5672 }
+            failureThreshold: 120
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            tcpSocket: { port: 5672 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 5672 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: rabbitmq-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+spec:
+  selector: { app: rabbitmq }
+  ports: [{ name: amqp, port: 5672, targetPort: 5672 }, { name: management, port: 15672, targetPort: 15672 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: auth }
+  template:
+    metadata: { labels: { app: auth } }
+    spec:
+      containers:
+        - name: auth
+          image: campus-auth:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3001 }]
+          env:
+            - { name: PORT, value: "3001" }
+            - { name: MONGO_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: AUTH_MONGO_URL } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: campus-secrets, key: JWT_SECRET } } }
+            - { name: ADMIN_NAME, valueFrom: { configMapKeyRef: { name: campus-config, key: ADMIN_NAME } } }
+            - { name: ADMIN_EMAIL, valueFrom: { secretKeyRef: { name: campus-secrets, key: ADMIN_EMAIL } } }
+            - { name: ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: campus-secrets, key: ADMIN_PASSWORD } } }
+          startupProbe: { httpGet: { path: /health, port: 3001 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: 3001 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3001 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: auth }
+spec:
+  selector: { app: auth }
+  ports: [{ port: 3001, targetPort: 3001 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: menu
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: menu }
+  template:
+    metadata: { labels: { app: menu } }
+    spec:
+      containers:
+        - name: menu
+          image: campus-menu:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3002 }]
+          env:
+            - { name: PORT, value: "3002" }
+            - { name: MONGO_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: MENU_MONGO_URL } } }
+          startupProbe: { httpGet: { path: /health, port: 3002 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: 3002 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3002 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: menu }
+spec:
+  selector: { app: menu }
+  ports: [{ port: 3002, targetPort: 3002 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: inventory }
+  template:
+    metadata: { labels: { app: inventory } }
+    spec:
+      containers:
+        - name: inventory
+          image: campus-inventory:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3003 }]
+          env:
+            - { name: PORT, value: "3003" }
+            - { name: MONGO_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: INVENTORY_MONGO_URL } } }
+            - { name: INTERNAL_SERVICE_TOKEN, valueFrom: { secretKeyRef: { name: campus-secrets, key: INTERNAL_SERVICE_TOKEN } } }
+          startupProbe: { httpGet: { path: /health, port: 3003 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: 3003 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3003 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: inventory }
+spec:
+  selector: { app: inventory }
+  ports: [{ port: 3003, targetPort: 3003 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: order }
+  template:
+    metadata: { labels: { app: order } }
+    spec:
+      containers:
+        - name: order
+          image: campus-order:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3004 }]
+          env:
+            - { name: PORT, value: "3004" }
+            - { name: MONGO_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: ORDER_MONGO_URL } } }
+            - { name: INVENTORY_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: INVENTORY_SERVICE_URL } } }
+            - { name: MENU_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: MENU_SERVICE_URL } } }
+            - { name: INTERNAL_SERVICE_TOKEN, valueFrom: { secretKeyRef: { name: campus-secrets, key: INTERNAL_SERVICE_TOKEN } } }
+            - { name: RABBITMQ_USER, valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_USER } } }
+            - { name: RABBITMQ_PASSWORD, valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_PASSWORD } } }
+            - { name: RABBITMQ_URL, value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672" }
+            - { name: RABBITMQ_QUEUE, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_QUEUE } } }
+            - { name: RABBITMQ_RECONNECT_INTERVAL_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_RECONNECT_INTERVAL_MS } } }
+            - { name: RABBITMQ_RETRY_DELAY_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_RETRY_DELAY_MS } } }
+            - { name: RABBITMQ_CONFIRM_TIMEOUT_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_CONFIRM_TIMEOUT_MS } } }
+            - { name: RABBITMQ_MAX_RETRIES, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_MAX_RETRIES } } }
+            - { name: SERVICE_TIMEOUT_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: SERVICE_TIMEOUT_MS } } }
+            - { name: OUTBOX_INTERVAL_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: OUTBOX_INTERVAL_MS } } }
+          startupProbe: { httpGet: { path: /health, port: 3004 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: 3004 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3004 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: order }
+spec:
+  selector: { app: order }
+  ports: [{ port: 3004, targetPort: 3004 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: notification }
+  template:
+    metadata: { labels: { app: notification } }
+    spec:
+      containers:
+        - name: notification
+          image: campus-notification:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3005 }]
+          env:
+            - { name: PORT, value: "3005" }
+            - { name: MONGO_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: NOTIFICATION_MONGO_URL } } }
+            - { name: RABBITMQ_USER, valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_USER } } }
+            - { name: RABBITMQ_PASSWORD, valueFrom: { secretKeyRef: { name: campus-secrets, key: RABBITMQ_PASSWORD } } }
+            - { name: RABBITMQ_URL, value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672" }
+            - { name: RABBITMQ_QUEUE, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_QUEUE } } }
+            - { name: RABBITMQ_RECONNECT_INTERVAL_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_RECONNECT_INTERVAL_MS } } }
+            - { name: RABBITMQ_RETRY_DELAY_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_RETRY_DELAY_MS } } }
+            - { name: RABBITMQ_MAX_RETRIES, valueFrom: { configMapKeyRef: { name: campus-config, key: RABBITMQ_MAX_RETRIES } } }
+          startupProbe: { httpGet: { path: /health, port: 3005 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: 3005 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3005 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: notification }
+spec:
+  selector: { app: notification }
+  ports: [{ port: 3005, targetPort: 3005 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: gateway }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      containers:
+        - name: gateway
+          image: campus-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 3000 }]
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: campus-secrets, key: JWT_SECRET } } }
+            - { name: AUTH_SERVICE_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: AUTH_SERVICE_URL } } }
+            - { name: MENU_SERVICE_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: MENU_SERVICE_URL } } }
+            - { name: INVENTORY_SERVICE_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: INVENTORY_SERVICE_URL } } }
+            - { name: ORDER_SERVICE_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: ORDER_SERVICE_URL } } }
+            - { name: NOTIFICATION_SERVICE_URL, valueFrom: { configMapKeyRef: { name: campus-config, key: NOTIFICATION_SERVICE_URL } } }
+            - { name: SERVICE_TIMEOUT_MS, valueFrom: { configMapKeyRef: { name: campus-config, key: SERVICE_TIMEOUT_MS } } }
+          startupProbe: { httpGet: { path: /health, port: 3000 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /health, port: 3000 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health, port: 3000 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gateway }
+spec:
+  selector: { app: gateway }
+  ports: [{ port: 3000, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  replicas: 1
+  selector:
+    matchLabels: { app: frontend }
+  template:
+    metadata: { labels: { app: frontend } }
+    spec:
+      containers:
+        - name: frontend
+          image: campus-frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 80 }]
+          startupProbe: { httpGet: { path: /, port: 80 }, failureThreshold: 30, periodSeconds: 5, timeoutSeconds: 3 }
+          readinessProbe: { httpGet: { path: /, port: 80 }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3 }
+          livenessProbe: { httpGet: { path: /, port: 80 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { cpu: 300m, memory: 256Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: frontend }
+spec:
+  type: NodePort
+  selector: { app: frontend }
+  ports: [{ port: 80, targetPort: 80, nodePort: 30080 }]
